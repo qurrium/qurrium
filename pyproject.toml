@@ -119,10 +119,19 @@ test-command = [
     'echo "======================================================================"',
     'echo "### Test Start ......................................................."',
     'echo "======================================================================"',
-    "pytest -n auto {project}/tests || pytest {project}/tests",
+    "pytest -n auto {project}/tests",
 ]
 
 [tool.cibuildwheel.linux]
+# Install the test dependencies with the wheel, without reinstalling the source tree.
+before-test = []
+test-extras = ["dev", "qiskit-aer"]
+test-command = [
+    "export PYTHON_CPU_COUNT=1 QISKIT_NUM_PROCS=1 QISKIT_PARALLEL=FALSE",
+    "export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1",
+    'python "{project}/tools/check_wheel_imports.py" "{wheel}"',
+    'python -m pytest -n 2 --durations=20 "{project}/tests"',
+]
 before-all = [
     'echo "======================================================================"',
     'echo "### Linux Setup ......................................................"',
