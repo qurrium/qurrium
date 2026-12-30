@@ -47,6 +47,7 @@ def pytest_configure(config: pytest.Config) -> None:
         os.environ["PYTEST_LOG_FOLDER"] = current_test_folder
     else:
         # Worker process
+        os.environ.setdefault("QURRY_MAX_WORKERS", "1")
         current_test_folder = os.environ.get(
             "PYTEST_LOG_FOLDER", datetime.now().strftime("%Y%m%d_%H%M%S")
         )

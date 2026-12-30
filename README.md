@@ -72,6 +72,19 @@ allow several GiB of temporary disk space and select the `large_io` marker:
 python -m pytest -m large_io tests/qurrium/test_shadow_magnet.py
 ```
 
+### Multiprocessing
+
+Set `QURRY_MAX_WORKERS` to a positive integer to cap the number of processes
+per Qurrium pool. With no setting, Qurrium uses the requested worker count
+up to the available CPUs and the number of tasks. Invalid values issue a
+warning and fall back to one worker. With one worker, high-level operations
+run in the current process. The low-level `make_multiprocess_pool` function
+always returns a real pool.
+
+The test suite defaults to `QURRY_MAX_WORKERS=1` inside pytest-xdist workers.
+An explicit setting overrides this default. Qiskit and native thread pools
+have their own settings.
+
 ---
 
 ## Environment
