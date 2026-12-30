@@ -5,7 +5,9 @@ and functions for chunk size calculation and distribution.
 """
 
 from typing import TypeVar, Any, Literal
-from collections.abc import Iterable, Callable
+from collections.abc import Callable, Iterable, Sized
+from itertools import starmap
+import os
 import warnings
 from multiprocessing import cpu_count, get_context
 
@@ -31,44 +33,66 @@ DEFAULT_START_METHOD = "spawn"
 """The default start method for multiprocessing. """
 
 
-def workers_distribution(workers_num: int | None = None, default: int = DEFAULT_POOL_SIZE) -> int:
-    """Distribute the workers number.
+def _available_cpu_count() -> int:
+    """Account for process affinity even on Python versions before 3.13."""
+    available = cpu_count() or 1
+    affinity = getattr(os, "sched_getaffinity", None)
+    if affinity is not None:
+        try:
+            available = min(available, len(affinity(0)))
+        except OSError:
+            pass  # Some platforms expose the API but restrict its use.
+    return max(1, available)
 
-    Args:
-        workers_num (int | None, optional): Desired workers number. Defaults to None.
-        default (int, optional): Default workers number. Defaults to DEFAULT_POOL_SIZE.
 
-    Returns:
-        int: Workers number.
+def workers_distribution(
+    workers_num: int | None = None,
+    default: int = DEFAULT_POOL_SIZE,
+    *,
+    tasks_num: int | None = None,
+) -> int:
+    """Resolve a worker budget at dispatch time, returning zero for empty work.
+
+    The request (or default) is capped by CPU availability, QURRY_MAX_WORKERS
+    and the number of tasks when known. An invalid environment limit warns
+    and falls back to serial execution.
     """
+    if tasks_num is not None and tasks_num <= 0:
+        return 0
 
     if default < 1:
         warnings.warn(
-            f"| Available worker number {CPU_COUNT} is equal or smaller than 1."
-            + "This computer may not be able to run this program for "
-            + "the program will allocate all available threads.",
-            category=WrongWorkerNumReplaced,
+            f"Invalid default worker count {default}. Using {DEFAULT_POOL_SIZE}.",
+            WrongWorkerNumReplaced,
+            stacklevel=2,
         )
-        default = DEFAULT_POOL_SIZE if DEFAULT_POOL_SIZE > 0 else 1
+        default = DEFAULT_POOL_SIZE
 
-    if workers_num is None:
-        return default
-
-    if workers_num > CPU_COUNT:
+    requested = default if workers_num is None else workers_num
+    if requested < 1:
         warnings.warn(
-            f"| Worker number {workers_num} is larger than cpu count {CPU_COUNT}.",
-            category=WrongWorkerNumReplaced,
+            f"Invalid worker count {requested}. Using one worker.",
+            WrongWorkerNumReplaced,
+            stacklevel=2,
         )
-        return default
+        requested = 1
 
-    if workers_num < 1:
-        warnings.warn(
-            f"| Worker number {workers_num} is smaller than 1. Use single worker.",
-            category=WrongWorkerNumReplaced,
-        )
-        return 1
-
-    return workers_num
+    workers = min(requested, _available_cpu_count())
+    limit = os.environ.get("QURRY_MAX_WORKERS")
+    if limit is not None:
+        try:
+            cap = int(limit)
+            if cap < 1:
+                raise ValueError
+        except ValueError:
+            warnings.warn(
+                f"QURRY_MAX_WORKERS must be a positive integer, got {limit!r}. Using one worker.",
+                WrongWorkerNumReplaced,
+                stacklevel=2,
+            )
+            return 1
+        workers = min(workers, cap)
+    return workers if tasks_num is None else min(workers, tasks_num)
 
 
 def make_multiprocess_pool(
@@ -137,7 +161,7 @@ class ParallelManager:
                 The maximum number of tasks per child process. Defaults to None.
         """
 
-        self.workers_num = workers_distribution(workers_num)
+        self._workers_num = workers_num
         self.start_method: Literal["spawn", "fork", "forkserver"] = start_method
         self.pool_kwargs = {
             "initializer": initializer,
@@ -145,67 +169,48 @@ class ParallelManager:
             "maxtasksperchild": maxtasksperchild,
         }
 
+    @property
+    def workers_num(self) -> int:
+        """Resolve the current budget even if limits changed after construction."""
+        return workers_distribution(self._workers_num)
+
+    @workers_num.setter
+    def workers_num(self, value: int | None) -> None:
+        self._workers_num = value
+
     def starmap(self, func: Callable[..., Tmap], args_list: Iterable) -> list[Tmap]:
-        """This function is a wrapper for starmap from multiprocessing.
-
-        Args:
-            func (Callable[[Iterable[T_tgt]], T_map]): Function to be mapped.
-            args_list (Iterable[Iterable[T_tgt]]): Arguments to be mapped.
-
-        Returns:
-            list[T_map]: Results.
-        """
-
-        if self.workers_num == 1:
-            return list(map(func, *zip(*args_list)))
-
-        try:
-            pool = make_multiprocess_pool(
-                workers_num=self.workers_num,
-                start_method=self.start_method,
-                initializer=self.pool_kwargs["initializer"],
-                initargs=self.pool_kwargs["initargs"],
-                maxtasksperchild=self.pool_kwargs["maxtasksperchild"],
-            )
-            with pool as p:
-                return p.starmap(func, args_list)
-        except RuntimeError as e:
-            raise ParallelManagerRuntimeError(
-                "Failed to use multiprocessing with the given start method. "
-                f"Please check the start method: {self.start_method}. "
-                "And refer to the above error message for more details."
-            ) from e
+        """Apply func to each unpacked argument tuple in input order."""
+        return self._map(func, args_list, unpack=True)
 
     def map(self, func: Callable[[Ttgt], Tmap], arg_list: Iterable[Ttgt]) -> list[Tmap]:
-        """This function is a wrapper for map from multiprocessing.
+        """Apply func to each argument in input order."""
+        return self._map(func, arg_list, unpack=False)
 
-        Args:
-            func (Callable[[Iterable[T_tgt]], T_map]): Function to be mapped.
-            arg_list (Iterable[T_tgt]): Arguments to be mapped.
-
-        Returns:
-            list[T_map]: Results.
-        """
-
-        if self.workers_num == 1:
-            return list(map(func, arg_list))
+    def _map(self, func: Callable[..., Tmap], items: Iterable[Any], *, unpack: bool) -> list[Tmap]:
+        workers = self.workers_num
+        if workers > 1:
+            # Pool.map also materializes unsized iterables. Do it once before spawning.
+            if not isinstance(items, Sized):
+                items = list(items)
+            workers = min(workers, len(items))
+        if workers <= 1:
+            return list(starmap(func, items) if unpack else map(func, items))
 
         try:
             pool = make_multiprocess_pool(
-                workers_num=self.workers_num,
+                workers_num=workers,
                 start_method=self.start_method,
                 initializer=self.pool_kwargs["initializer"],
                 initargs=self.pool_kwargs["initargs"],
                 maxtasksperchild=self.pool_kwargs["maxtasksperchild"],
             )
-            with pool as p:
-                return p.map(func, arg_list)
         except RuntimeError as e:
             raise ParallelManagerRuntimeError(
-                "Failed to use multiprocessing with the given start method. "
-                f"Please check the start method: {self.start_method}. "
-                "And refer to the above error message for more details."
+                f"Failed to start a multiprocessing pool with method {self.start_method}."
             ) from e
+
+        with pool:
+            return pool.starmap(func, items) if unpack else pool.map(func, items)
 
 
 def very_easy_chunk_size(
