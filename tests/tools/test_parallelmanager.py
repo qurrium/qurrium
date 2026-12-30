@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
+from qurry.process.classical_shadow.trace_process.nomatmul import nomatmul_trace_sum_py
 from qurry.tools import parallelmanager as pm
 from qurry.tools.exceptions import WrongWorkerNumReplaced
 
@@ -47,6 +48,7 @@ def test_serial_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
     assert manager.starmap(pow, []) == []
     assert manager.map(abs, iter([-3])) == [3]
     assert manager.starmap(pow, iter([(2, 3)])) == [8]
+    assert nomatmul_trace_sum_py([[0], [0]], [[1], [1]], [0], multiprocessing=True) == 5
 
     monkeypatch.setenv("QURRY_MAX_WORKERS", "1")
     assert manager.map(abs, (x for x in [-3, 2, -1])) == [3, 2, 1]

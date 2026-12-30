@@ -8,7 +8,7 @@ from .beforewards import Before
 from ..experiment import ExperimentPrototype, Export, QurryInfo
 from ...tools import (
     qurry_progressbar,
-    DEFAULT_POOL_SIZE,
+    workers_distribution,
     very_easy_chunk_distribution,
     make_multiprocess_pool,
 )
@@ -178,7 +178,10 @@ def experiment_writer(
         and the values are the dictionaries of the exported information.
     """
 
-    if multiprocess and len(beforewards.exps_config) > 1:
+    # The first experiment is written locally before distributing the remainder.
+    remaining = max(0, len(beforewards.exps_config) - 1)
+    workers = workers_distribution(tasks_num=remaining) if multiprocess else 1
+    if workers > 1:
         respect_memory_array = [
             (id_exec, int(experiment_container[id_exec].memory_usage_factor))
             for id_exec in beforewards.exps_config.keys()
@@ -197,11 +200,11 @@ def experiment_writer(
 
         chunks_num, chunks_sorted_list, _ = very_easy_chunk_distribution(
             respect_memory_array=respect_memory_array[1:],
-            num_process=DEFAULT_POOL_SIZE,
-            max_chunk_size=min(max(1, len(respect_memory_array[1:]) // DEFAULT_POOL_SIZE), 40),
+            num_process=workers,
+            max_chunk_size=min(max(1, remaining // workers), 40),
         )
 
-        with make_multiprocess_pool(maxtasksperchild=4) as ep:
+        with make_multiprocess_pool(workers, maxtasksperchild=4) as ep:
             export_imap_result = qurry_progressbar(
                 ep.imap_unordered(
                     multiprocess_exporter_wrapper,

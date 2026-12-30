@@ -44,7 +44,7 @@ from ...tools import (
     DatetimeDict,
     set_pbar_description,
     backend_name_getter,
-    DEFAULT_POOL_SIZE,
+    workers_distribution,
     make_multiprocess_pool,
     qurry_progressbar,
     GeneralSimulator,
@@ -948,7 +948,8 @@ class ExperimentPrototype(ABC, Generic[_A, _R]):
 
         qurryinfo: QurryInfo = QurryInfo.read(save_location=export_location)
         num_exps = len(qurryinfo)
-        if not multiprocess or len(qurryinfo) == 1:
+        workers = workers_distribution(tasks_num=num_exps) if multiprocess else 1
+        if workers <= 1:
             return [
                 cls._read_core(
                     exp_id=exp_id,
@@ -960,10 +961,10 @@ class ExperimentPrototype(ABC, Generic[_A, _R]):
 
         chunks_num = very_easy_chunk_size(
             tasks_num=num_exps,
-            num_process=DEFAULT_POOL_SIZE,
-            max_chunk_size=min(max(1, num_exps // DEFAULT_POOL_SIZE), 40),
+            num_process=workers,
+            max_chunk_size=min(max(1, num_exps // workers), 40),
         )
-        with make_multiprocess_pool(maxtasksperchild=chunks_num * 2) as pool:
+        with make_multiprocess_pool(workers, maxtasksperchild=chunks_num * 2) as pool:
             return list(
                 qurry_progressbar(
                     pool.imap_unordered(
@@ -972,6 +973,7 @@ class ExperimentPrototype(ABC, Generic[_A, _R]):
                             (exp_id, file_index, save_location)
                             for exp_id, file_index in qurryinfo.items()
                         ),
+                        chunksize=chunks_num,
                     ),
                     total=num_exps,
                     desc=f"Loading {num_exps} experiments ...",

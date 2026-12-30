@@ -23,7 +23,7 @@ from ...tools import (
     qurry_progressbar,
     GeneralSimulator,
     DatetimeDict,
-    DEFAULT_POOL_SIZE,
+    workers_distribution,
     make_multiprocess_pool,
     very_easy_chunk_size,
 )
@@ -341,14 +341,17 @@ class MultiManager(Generic[_E]):
                 }
             )
 
-        if multiprocess_build:
+        workers = (
+            workers_distribution(tasks_num=len(initial_config_list)) if multiprocess_build else 1
+        )
+        if workers > 1:
             chunks_num = very_easy_chunk_size(
                 tasks_num=len(initial_config_list),
-                num_process=DEFAULT_POOL_SIZE,
-                max_chunk_size=min(max(1, len(initial_config_list) // DEFAULT_POOL_SIZE), 20),
+                num_process=workers,
+                max_chunk_size=min(max(1, len(initial_config_list) // workers), 20),
             )
 
-            with make_multiprocess_pool(maxtasksperchild=4) as p:
+            with make_multiprocess_pool(workers, maxtasksperchild=4) as p:
                 exps_iterable = qurry_progressbar(
                     p.imap_unordered(
                         experiment_instance.build_for_multiprocess,
@@ -374,7 +377,9 @@ class MultiManager(Generic[_E]):
         else:
             exps_iterable = qurry_progressbar(
                 (
-                    (experiment_instance.build(multiprocess=True, **config), config)
+                    experiment_instance.build_for_multiprocess(config)
+                    if multiprocess_build
+                    else (experiment_instance.build(multiprocess=True, **config), config)
                     for config in initial_config_list
                 ),
                 total=len(initial_config_list),

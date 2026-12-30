@@ -8,7 +8,7 @@ from functools import reduce
 from itertools import combinations
 
 from ...utils import BaseMethodEnum
-from ....tools import make_multiprocess_pool, DEFAULT_POOL_SIZE
+from ....tools import make_multiprocess_pool, workers_distribution
 
 # pylint: disable=import-error,no-name-in-module
 from ....boorust.shadow import nomatmul_trace_sum_rust  # type: ignore
@@ -144,7 +144,10 @@ def nomatmul_trace_sum_py(
 
     num_of_samples = len(pauli_basis)
 
-    if not multiprocessing or DEFAULT_POOL_SIZE <= 1:
+    # Each task pairs one sample with all later samples.
+    tasks = max(0, num_of_samples - 1)
+    workers = workers_distribution(tasks_num=tasks) if multiprocessing else 1
+    if workers <= 1:
         return sum(
             get_trace(
                 pauli_basis[m1], spin_outcome[m1], pauli_basis[m2], spin_outcome[m2], subsystem
@@ -152,7 +155,7 @@ def nomatmul_trace_sum_py(
             for m1, m2 in combinations(range(num_of_samples), 2)
         )
 
-    with make_multiprocess_pool() as pool:
+    with make_multiprocess_pool(workers) as pool:
         results = pool.imap_unordered(
             trace_calculation_unit_wrapper,
             (
@@ -162,9 +165,9 @@ def nomatmul_trace_sum_py(
                     subsystem,
                     [(i, j) for j in range(i + 1, num_of_samples)],
                 )
-                for i in range(num_of_samples)
+                for i in range(tasks)
             ),
-            chunksize=max(1, num_of_samples // DEFAULT_POOL_SIZE // 2),
+            chunksize=max(1, tasks // workers // 2),
         )
         trace_m1_m2 = sum(results)
     return trace_m1_m2

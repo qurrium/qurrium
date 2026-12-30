@@ -4,12 +4,16 @@ They are from :class:`~qurry.qurry.qurries.dummy_executer.qurry.SamplingExecuter
 """
 
 import logging
+from pathlib import Path
+from unittest.mock import patch
+
 import pytest
 
 from qurry.qurries.samplingqurry import SamplingExecuter, SEMeasureArgs
 from qurry.qurries.wavesqurry import WavesExecuter, WEMeasureArgs
 from qurry.qurries.samplingqurry.analysis import DummyAnalysis, DummyAnalyzeArgs
 from qurry.recipe import trivial_paramagnet, cluster, ghz
+from qurry.tools import parallelmanager
 
 from .utilities.simulator import get_seeded_simulator
 from .utilities.other import (
@@ -86,6 +90,32 @@ def make_case_for_2_qurries() -> list[
 
 
 SE_AND_WE_CASES = make_case_for_2_qurries()
+
+
+@pytest.mark.parametrize("case_count,limit", [(3, 1), (2, 4)])
+def test_serial_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case_count: int, limit: int
+) -> None:
+    """A serial budget or one remaining export must not start a pool."""
+    monkeypatch.setenv("QURRY_MAX_WORKERS", str(limit))
+    monkeypatch.setattr(parallelmanager, "_available_cpu_count", lambda: 4)
+    configs, _ = make_config_list_and_tagged_case([se for se, _ in SE_AND_WE_CASES[:case_count]])
+    writer = SamplingExecuter()
+    reader = SamplingExecuter()
+    with patch.object(parallelmanager, "get_context", side_effect=AssertionError("pool started")):
+        # With a larger budget only the write has one task left after the local export.
+        sid = writer.multiOutput(
+            configs,
+            backend=SIMULATOR,
+            save_location=tmp_path,
+            multiprocess_build=limit == 1,
+            multiprocess_write=True,
+        )
+        loaded = reader.multiRead(
+            writer.multimanagers[sid].summoner_name, save_location=tmp_path, multiprocess=limit == 1
+        )
+    assert loaded == sid
+    assert set(reader.multimanagers[sid].exps) == set(writer.multimanagers[sid].exps)
 
 
 @pytest.mark.parametrize(["se_case", "we_case"], SE_AND_WE_CASES)
