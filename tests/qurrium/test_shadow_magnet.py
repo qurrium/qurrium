@@ -8,6 +8,7 @@ import logging
 import pytest
 import functools as ft
 from itertools import permutations
+from pathlib import Path
 import numpy as np
 import numpy.typing as npt
 
@@ -24,10 +25,8 @@ from .utilities.random_stuff import prepare_random_basis
 from .utilities.other import (
     CaseEntries,
     check_analysis_result,
-    EXPORT_DIR,
     make_config_list_and_tagged_case,
     make_specific_analysis_args,
-    multi_read_tests_exported_files,
 )
 from .utilities.circuits import preparing_circuits_lib
 
@@ -173,14 +172,14 @@ CASES: list[CaseEntries[SUMeasureArgs, SUAnalyzeArgs]] = [
 ]
 
 
-@pytest.mark.parametrize("case_entries", CASES)
+@pytest.mark.parametrize("case_entries", CASES, ids=lambda case: case.name)
 def test_measure_and_analyze(
     case_entries: CaseEntries[SUMeasureArgs, SUAnalyzeArgs],
 ) -> None:
-    """Test orphan experiments.
+    """Check magnetization for all trivial and GHZ circuits from 2 to 8 qubits.
 
     Args:
-        case_entries (CaseEntriesTuple[SUMeasureArgs, SUAnalyzeArgs]): The test case item.
+        case_entries: Measurement settings, analysis inputs and expected magnetization.
     """
 
     exp_method = ShadowUnveil()
@@ -206,38 +205,85 @@ def test_measure_and_analyze(
         checker.assert_correct()
 
 
-def test_multi_output_all() -> None:
-    """Test the multi-output experiment for all cases."""
+def test_multi_output_all(tmp_path: Path) -> None:
+    """Round-trip the 2- and 4-qubit trivial and GHZ experiments."""
 
+    round_trip_cases = [
+        case
+        for case in CASES
+        if isinstance(wave := case.measure_entries.get("wave"), QuantumCircuit)
+        and wave.num_qubits in (2, 4)
+    ]
+    assert sorted(case.name for case in round_trip_cases) == [
+        "2_cat",
+        "2_trivial",
+        "4_cat",
+        "4_trivial",
+    ]
+    _check_round_trip(round_trip_cases, tmp_path)
+
+
+@pytest.mark.large_io
+def test_multi_output_full(tmp_path: Path) -> None:
+    """Round-trip all eight experiments, including the large 8-qubit reports."""
+    _check_round_trip(CASES, tmp_path)
+
+
+def _check_round_trip(
+    cases: list[CaseEntries[SUMeasureArgs, SUAnalyzeArgs]], tmp_path: Path
+) -> None:
+    """Read into a fresh instance after releasing the original snapshot matrices."""
+    summoner_id, summoner_name, report_name, expected = _write_reports(cases, tmp_path)
+    reader = ShadowUnveil()
+    read_id = reader.multiRead(summoner_name=summoner_name, save_location=tmp_path)
+    assert read_id == summoner_id
+    reports = reader.multimanagers[read_id].all_reports(report_name)
+    assert reports.keys() == expected.keys()
+    for tags, estimates in expected.items():
+        assert len(reports[tags]) == 1, tags
+        np.testing.assert_allclose(
+            reports[tags][0].results["estimation"].estimate_of_given_operators,
+            estimates,
+            err_msg=f"Operator estimates changed for {tags}",
+        )
+
+
+def _write_reports(
+    cases: list[CaseEntries[SUMeasureArgs, SUAnalyzeArgs]], tmp_path: Path
+) -> tuple[str, str, str, dict[tuple[str, ...], npt.NDArray[np.complex128]]]:
+    """Write once and retain only the metadata and estimates needed for comparison."""
     exp_method = ShadowUnveil()
-
-    config_list, cases_with_tags = make_config_list_and_tagged_case(CASES)
+    config_list, cases_with_tags = make_config_list_and_tagged_case(cases)
 
     summoner_id = exp_method.multiOutput(
         config_list,
         backend=SIMULATOR,
         summoner_name="shadow_magnet",
-        save_location=EXPORT_DIR,
+        save_location=tmp_path,
         multiprocess_build=True,
-        multiprocess_write=False,
+        skip_output_write=True,
     )
 
     summoner_id, report_name = exp_method.multiAnalysis(
         summoner_id,
         analysis_name="test_report",
         no_serialize=True,
+        skip_write=True,
         specific_analysis_args=make_specific_analysis_args(
             exp_method, summoner_id, cases_with_tags
         ),
     )
-    test_report: dict[tuple[str, ...], list[SUAnalysis]] = exp_method.multimanagers[
-        summoner_id
-    ].all_reports(report_name)
+    exp_method.multiWrite(summoner_id, multiprocess_write=False)
+    manager = exp_method.multimanagers[summoner_id]
+    test_report: dict[tuple[str, ...], list[SUAnalysis]] = manager.all_reports(report_name)
+    assert test_report.keys() == cases_with_tags.keys()
 
+    expected = {}
     checker_list = []
     for tags, report_list in test_report.items():
-        assert len(report_list) == 1, (
-            f"The report list length is wrong for tags {tags}: {len(report_list)} != 1."
+        assert len(report_list) == 1, tags
+        expected[tags] = np.array(
+            report_list[0].results["estimation"].estimate_of_given_operators, dtype=np.complex128
         )
 
         processed_analysis = append_magnet_result(report_list[0])
@@ -261,4 +307,4 @@ def test_multi_output_all() -> None:
     for checker in checker_list:
         checker.assert_correct()
 
-    multi_read_tests_exported_files(exp_method, summoner_id, EXPORT_DIR)
+    return summoner_id, manager.summoner_name, report_name, expected

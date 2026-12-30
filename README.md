@@ -64,6 +64,14 @@ pip install -e .
 pytest
 ```
 
+The default run checks all eight shadow magnet numerical cases and round-trips
+the four 2- and 4-qubit cases. To run the full eight-case round trip separately,
+allow several GiB of temporary disk space and select the `large_io` marker:
+
+```bash
+python -m pytest -m large_io tests/qurrium/test_shadow_magnet.py
+```
+
 ---
 
 ## Environment

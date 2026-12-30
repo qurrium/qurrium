@@ -227,6 +227,10 @@ test-command = [
 ]
 
 [tool.pytest.ini_options]
+addopts = "-m 'not large_io'"
+markers = [
+    "large_io: opt-in round-trip tests that write several GiB of data",
+]
 filterwarnings = ["ignore::DeprecationWarning"]
 # Qiskit DeprecationWarning is very annoying,
 # it can raise 100k+ warnings in a single test. WTF?
